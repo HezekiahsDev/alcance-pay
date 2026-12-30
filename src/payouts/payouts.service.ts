@@ -4,7 +4,7 @@ import {
   Injectable,
   Logger,
 } from '@nestjs/common';
-import { App } from '@prisma/client';
+import { App, PaystackMode } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { PaystackClient } from '../paystack/paystack.client';
 import { matchPrefix } from '../apps/apps.service';
@@ -22,22 +22,29 @@ export class PayoutsService {
     private readonly paystack: PaystackClient,
   ) {}
 
-  async banks() {
-    const banks = await this.paystack.listBanks('NGN');
+  async banks(app: App) {
+    const banks = await this.paystack.listBanks(app.paystackMode, 'NGN');
     return banks.map((b) => ({ name: b.name, code: b.code }));
   }
 
-  async resolve(accountNumber: string, bankCode: string) {
-    const r = await this.paystack.resolveAccount(accountNumber, bankCode);
+  async resolve(app: App, accountNumber: string, bankCode: string) {
+    const r = await this.paystack.resolveAccount(
+      app.paystackMode,
+      accountNumber,
+      bankCode,
+    );
     return { accountNumber: r.account_number, accountName: r.account_name };
   }
 
-  async createRecipient(input: {
-    name: string;
-    accountNumber: string;
-    bankCode: string;
-  }) {
-    const r = await this.paystack.createTransferRecipient({
+  async createRecipient(
+    app: App,
+    input: {
+      name: string;
+      accountNumber: string;
+      bankCode: string;
+    },
+  ) {
+    const r = await this.paystack.createTransferRecipient(app.paystackMode, {
       name: input.name,
       account_number: input.accountNumber,
       bank_code: input.bankCode,
@@ -77,11 +84,12 @@ export class PayoutsService {
         amount: input.amount,
         recipientCode: input.recipientCode,
         reason: input.reason,
+        paystackMode: app.paystackMode,
       },
     });
     // If this throws, the app should call status(): a request that failed or
     // timed out may still have been accepted by Paystack.
-    const r = await this.paystack.initiateTransfer({
+    const r = await this.paystack.initiateTransfer(app.paystackMode, {
       amount: input.amount,
       recipient: input.recipientCode,
       reference: input.reference,
@@ -106,8 +114,8 @@ export class PayoutsService {
     app: App,
     reference: string,
   ): Promise<{ status: TransferState }> {
-    await this.assertOwns(app, reference);
-    const t = await this.paystack.verifyTransfer(reference);
+    const mode = await this.assertOwns(app, reference);
+    const t = await this.paystack.verifyTransfer(mode, reference);
     if (!t) return { status: 'not_found' };
     const status: TransferState =
       t.status === 'success' || t.status === 'failed' || t.status === 'reversed'
@@ -119,16 +127,20 @@ export class PayoutsService {
     return { status };
   }
 
-  /** Transfers started here, or (legacy) references under the app's prefixes. */
-  private async assertOwns(app: App, reference: string) {
+  /**
+   * Transfers started here, or (legacy) references under the app's prefixes.
+   * Returns the mode to ask Paystack in: the transfer's own, else the app's.
+   */
+  private async assertOwns(app: App, reference: string): Promise<PaystackMode> {
     const t = await this.prisma.transfer.findUnique({ where: { reference } });
     if (t) {
       if (t.appId !== app.id)
         throw new ForbiddenException('Transfer not found');
-      return;
+      return t.paystackMode;
     }
     if (!matchPrefix([app], reference)) {
       throw new ForbiddenException('Transfer not found');
     }
+    return app.paystackMode;
   }
 }

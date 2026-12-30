@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { App, Prisma, WebhookEvent } from '@prisma/client';
+import { App, PaystackMode, Prisma, WebhookEvent } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { AppsService } from '../apps/apps.service';
 import { PaymentsService } from '../payments/payments.service';
@@ -35,12 +35,15 @@ export class WebhooksService {
   async ingest(
     rawBody: string,
     signature: string,
+    mode: PaystackMode = 'LIVE',
   ): Promise<{ duplicate: boolean }> {
     const body = JSON.parse(rawBody) as PaystackEvent;
     const event = body.event ?? 'unknown';
     const data = body.data ?? {};
     const reference = data.reference ?? null;
-    const dedupeKey = `${event}:${data.id ?? reference ?? data.transfer_code ?? rawBody.length}`;
+    // Test and live ids are separate sequences, so keep their keys apart
+    // (live keys keep their original format).
+    const dedupeKey = `${mode === 'TEST' ? 'test:' : ''}${event}:${data.id ?? reference ?? data.transfer_code ?? rawBody.length}`;
 
     let stored: WebhookEvent;
     try {
@@ -49,6 +52,7 @@ export class WebhooksService {
           dedupeKey,
           event,
           reference,
+          paystackMode: mode,
           payload: body as Prisma.InputJsonValue,
           rawBody,
           signature,
@@ -78,10 +82,19 @@ export class WebhooksService {
     body: PaystackEvent,
     reference: string | null,
   ) {
-    const app = await this.route(body, reference);
-    if (!app) {
+    const owner = await this.route(body, reference);
+    if (!owner) {
       this.logger.warn(
         `Unrouted Paystack event ${stored.event} (reference ${reference ?? 'none'})`,
+      );
+      return;
+    }
+    const { app, mode: expected } = owner;
+    // A test event must never settle a live record or reach a live app (and
+    // the reverse): record it, but act on nothing.
+    if (expected !== stored.paystackMode) {
+      this.logger.warn(
+        `Ignoring ${stored.paystackMode} event ${stored.event} for ${expected} ${app.id} (reference ${reference ?? 'none'})`,
       );
       return;
     }
@@ -113,32 +126,34 @@ export class WebhooksService {
   }
 
   /**
-   * Owner of an event: the app that started the payment here, else the app
-   * named in metadata.app, else the app whose reference prefix matches
-   * (e.g. dali's own DALI-… checkouts and transfers).
+   * Owner of an event, and the mode it must have been sent in: the app that
+   * started the payment or transfer here (in that record's mode), else the app
+   * named in metadata.app, else the app whose reference prefix matches (e.g.
+   * dali's own DALI-… checkouts and transfers), both in the app's mode.
    */
   private async route(
     body: PaystackEvent,
     reference: string | null,
-  ): Promise<App | null> {
+  ): Promise<{ app: App; mode: PaystackMode } | null> {
     if (reference) {
       const payment = await this.prisma.payment.findUnique({
         where: { reference },
         include: { app: true },
       });
-      if (payment) return payment.app;
+      if (payment) return { app: payment.app, mode: payment.paystackMode };
       const transfer = await this.prisma.transfer.findUnique({
         where: { reference },
         include: { app: true },
       });
-      if (transfer) return transfer.app;
+      if (transfer) return { app: transfer.app, mode: transfer.paystackMode };
     }
     const metaApp = metadataApp(body.data?.metadata);
     if (metaApp) {
       const app = await this.apps.findById(metaApp);
-      if (app?.active) return app;
+      if (app?.active) return { app, mode: app.paystackMode };
     }
-    return reference ? this.apps.findByReference(reference) : null;
+    const app = reference ? await this.apps.findByReference(reference) : null;
+    return app ? { app, mode: app.paystackMode } : null;
   }
 }
 

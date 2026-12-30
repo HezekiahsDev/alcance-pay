@@ -40,16 +40,16 @@ describe('keys and signatures', () => {
 
   it('verifies Paystack signatures over the exact body', () => {
     const client = new PaystackClient({
-      paystackSecretKey: 'sk_test',
+      paystackKeys: { LIVE: 'sk_test' },
       paystackBaseUrl: '',
       port: 0,
       cardEncryptionKey: key,
     });
     const body = '{"event":"charge.success"}';
     const sig = hmacHex('sha512', 'sk_test', body);
-    expect(client.verifySignature(body, sig)).toBe(true);
-    expect(client.verifySignature(body + ' ', sig)).toBe(false);
-    expect(client.verifySignature(body, undefined)).toBe(false);
+    expect(client.verifySignature(body, sig)).toBe('LIVE');
+    expect(client.verifySignature(body + ' ', sig)).toBeNull();
+    expect(client.verifySignature(body, undefined)).toBeNull();
     expect(safeEqual('abc', 'abcd')).toBe(false);
   });
 });

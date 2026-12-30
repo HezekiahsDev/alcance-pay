@@ -139,6 +139,8 @@ export class DeliveryService {
       id: event.id,
       type: event.event,
       app: app.id,
+      // 'test' events never move real money.
+      mode: event.paystackMode === 'TEST' ? 'test' : 'live',
       createdAt: event.receivedAt,
       // Normalized payment for payments started here; Paystack's data otherwise.
       payment:

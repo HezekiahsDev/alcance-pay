@@ -54,6 +54,16 @@ export const cardView = (c: Card): CardView => ({
   bank: c.bank,
 });
 
+/**
+ * The app's Paystack subaccount, in live mode only: subaccount codes belong to
+ * the live integration and don't exist in test mode.
+ */
+export function subaccountFor(app: App): string | undefined {
+  return app.paystackMode === 'LIVE'
+    ? (app.subaccountCode ?? undefined)
+    : undefined;
+}
+
 const STATUS: Record<string, PaymentStatus> = {
   success: 'SUCCESS',
   failed: 'FAILED',
@@ -91,6 +101,7 @@ export class PaymentsService {
           customerId: dto.customerId ?? null,
           amount: dto.amount,
           currency,
+          paystackMode: app.paystackMode,
           saveCard: !!dto.saveCard,
           metadata: (dto.metadata ?? undefined) as
             Prisma.InputJsonValue | undefined,
@@ -106,7 +117,7 @@ export class PaymentsService {
     }
 
     try {
-      const init = await this.paystack.initialize({
+      const init = await this.paystack.initialize(app.paystackMode, {
         email: dto.email,
         amount: dto.amount,
         currency,
@@ -115,7 +126,7 @@ export class PaymentsService {
         // saveCard doesn't restrict payment methods: the card is saved only
         // if the customer chooses to pay by card.
         channels: dto.channels,
-        subaccount: app.subaccountCode ?? undefined,
+        subaccount: subaccountFor(app),
         metadata: {
           app: app.id,
           customerId: dto.customerId ?? null,
@@ -142,7 +153,8 @@ export class PaymentsService {
       (await this.adoptLegacy(app, reference)) ??
       (await this.ownPayment(app, reference));
     if (payment.status === 'SUCCESS') return this.view(payment);
-    const data = await this.paystack.verify(reference);
+    // The payment's own mode, even if the app has since switched modes.
+    const data = await this.paystack.verify(payment.paystackMode, reference);
     return this.view(await this.applyResult(payment, data));
   }
 
@@ -157,8 +169,14 @@ export class PaymentsService {
    * Paystack reports it pending, the final status arrives as an event.
    */
   async chargeCard(app: App, dto: ChargeCardDto): Promise<PaymentView> {
+    // A card saved in one mode can't be charged with the other mode's key.
     const card = await this.prisma.card.findFirst({
-      where: { id: dto.cardId, appId: app.id, active: true },
+      where: {
+        id: dto.cardId,
+        appId: app.id,
+        active: true,
+        paystackMode: app.paystackMode,
+      },
     });
     if (!card) throw new NotFoundException('Card not found');
     const reference = dto.reference ?? this.newReference(app);
@@ -174,6 +192,7 @@ export class PaymentsService {
           customerId: card.customerId,
           amount: dto.amount,
           currency: 'NGN',
+          paystackMode: card.paystackMode,
           cardId: card.id,
           metadata: (dto.metadata ?? undefined) as
             Prisma.InputJsonValue | undefined,
@@ -189,13 +208,13 @@ export class PaymentsService {
 
     let data: PaystackTransaction;
     try {
-      data = await this.paystack.chargeAuthorization({
+      data = await this.paystack.chargeAuthorization(card.paystackMode, {
         authorization_code: this.cipher.decrypt(card.authorizationEncrypted),
         email: card.email,
         amount: dto.amount,
         currency: 'NGN',
         reference,
-        subaccount: app.subaccountCode ?? undefined,
+        subaccount: subaccountFor(app),
         metadata: {
           app: app.id,
           customerId: card.customerId,
@@ -215,7 +234,12 @@ export class PaymentsService {
 
   async listCards(app: App, customerId: string): Promise<CardView[]> {
     const cards = await this.prisma.card.findMany({
-      where: { appId: app.id, customerId, active: true },
+      where: {
+        appId: app.id,
+        customerId,
+        active: true,
+        paystackMode: app.paystackMode,
+      },
       orderBy: { createdAt: 'desc' },
     });
     return cards.map(cardView);
@@ -229,6 +253,7 @@ export class PaymentsService {
     if (card.active) {
       await this.paystack
         .deactivateAuthorization(
+          card.paystackMode,
           this.cipher.decrypt(card.authorizationEncrypted),
         )
         .catch((err) =>
@@ -315,6 +340,7 @@ export class PaymentsService {
     const signature = auth.signature || auth.authorization_code;
     const fields = {
       email: payment.email,
+      paystackMode: payment.paystackMode,
       authorizationEncrypted: this.cipher.encrypt(auth.authorization_code),
       brand: auth.brand ?? auth.card_type ?? null,
       last4: auth.last4 ?? null,
@@ -374,7 +400,9 @@ export class PaymentsService {
       return null;
     if (!app.referencePrefixes.some((p) => p && reference.startsWith(p)))
       return null;
-    const data = await this.paystack.verify(reference).catch(() => null);
+    const data = await this.paystack
+      .verify(app.paystackMode, reference)
+      .catch(() => null);
     if (!data?.reference || data.amount === undefined) return null;
     const customer = (data as { customer?: { email?: string } }).customer;
     const payment = await this.prisma.payment.create({
@@ -385,6 +413,7 @@ export class PaymentsService {
         email: (customer?.email ?? 'unknown@legacy').toLowerCase(),
         amount: data.amount,
         currency: data.currency ?? 'NGN',
+        paystackMode: app.paystackMode,
         metadata: { adopted: true } as Prisma.InputJsonValue,
       },
     });

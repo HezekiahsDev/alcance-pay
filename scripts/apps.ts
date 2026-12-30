@@ -4,7 +4,7 @@
  *   pnpm apps list
  *   pnpm apps create <id> --name "Grow" [--webhook-url URL] [--mode ALCANCE|PAYSTACK]
  *                         [--prefix GROW-]... [--origin https://grow.alcance.ng]...
- *                         [--subaccount ACCT_xxx]
+ *                         [--subaccount ACCT_xxx] [--paystack-mode LIVE|TEST]
  *   pnpm apps update <id> [same flags; --prefix/--origin replace the lists]
  *   pnpm apps rotate-key <id>       new API key (old one stops working)
  *   pnpm apps rotate-secret <id>    new webhook signing secret
@@ -13,7 +13,7 @@
  * New API keys and webhook secrets are printed once; only the key's hash is
  * stored. Uses DATABASE_URL from the environment.
  */
-import { ForwardMode, PrismaClient } from '@prisma/client';
+import { ForwardMode, PaystackMode, PrismaClient } from '@prisma/client';
 import { newApiKey, newWebhookSecret, sha256 } from '../src/common/crypto';
 
 type Flags = {
@@ -23,6 +23,7 @@ type Flags = {
   prefixes?: string[];
   origins?: string[];
   subaccount?: string;
+  paystackMode?: PaystackMode;
 };
 
 function parseFlags(args: string[]): Flags {
@@ -52,6 +53,12 @@ function parseFlags(args: string[]): Flags {
       case '--subaccount':
         flags.subaccount = value;
         break;
+      case '--paystack-mode':
+        // TEST: this app's payments and payouts use the Paystack test key.
+        if (value !== 'LIVE' && value !== 'TEST')
+          throw new Error('--paystack-mode must be LIVE or TEST');
+        flags.paystackMode = value;
+        break;
       default:
         throw new Error(`Unknown flag ${flag}`);
     }
@@ -66,6 +73,7 @@ const data = (f: Flags) => ({
   ...(f.prefixes !== undefined ? { referencePrefixes: f.prefixes } : {}),
   ...(f.origins !== undefined ? { callbackOrigins: f.origins } : {}),
   ...(f.subaccount !== undefined ? { subaccountCode: f.subaccount } : {}),
+  ...(f.paystackMode !== undefined ? { paystackMode: f.paystackMode } : {}),
 });
 
 async function main() {
@@ -81,6 +89,7 @@ async function main() {
             name: a.name,
             active: a.active,
             mode: a.forwardMode,
+            paystack: a.paystackMode,
             webhookUrl: a.webhookUrl,
             prefixes: a.referencePrefixes.join(' '),
             origins: a.callbackOrigins.join(' '),

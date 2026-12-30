@@ -72,19 +72,19 @@ export class PayoutsController {
 
   /** Banks that can receive payouts (NGN). */
   @Get('banks')
-  banks() {
-    return this.payouts.banks();
+  banks(@CurrentApp() app: App) {
+    return this.payouts.banks(app);
   }
 
   /** Account holder's name for an account number (never trust a client name). */
   @Get('banks/resolve')
-  resolve(@Query() q: ResolveQuery) {
-    return this.payouts.resolve(q.accountNumber, q.bankCode);
+  resolve(@CurrentApp() app: App, @Query() q: ResolveQuery) {
+    return this.payouts.resolve(app, q.accountNumber, q.bankCode);
   }
 
   @Post('transfers/recipients')
-  recipient(@Body() dto: RecipientDto) {
-    return this.payouts.createRecipient(dto);
+  recipient(@CurrentApp() app: App, @Body() dto: RecipientDto) {
+    return this.payouts.createRecipient(app, dto);
   }
 
   /** Start a payout. Same reference again = the same payout, never a second. */

@@ -18,27 +18,37 @@ enum ForwardMode {
   ALCANCE
 }
 
+/// Which Paystack key a request uses. Each app has a mode, and every payment,
+/// card, transfer and event records the mode it was made in, so a test record
+/// is never verified, charged or settled with the live key (or the reverse).
+enum PaystackMode {
+  LIVE
+  TEST
+}
+
 /// An Alcance product that uses the payment service (grow, dali, ...).
 model App {
-  id                String      @id // short slug, e.g. "grow"
+  id                String       @id // short slug, e.g. "grow"
   name              String
   /// sha256 of the app's API key. The key itself is shown once, at creation.
-  apiKeyHash        String      @unique
+  apiKeyHash        String       @unique
   apiKeyPrefix      String // first characters, to recognise a key in logs
   /// Secret used to sign events forwarded in ALCANCE mode.
   webhookSecret     String
   webhookUrl        String?
-  forwardMode       ForwardMode @default(ALCANCE)
+  forwardMode       ForwardMode  @default(ALCANCE)
+  /// TEST routes this app's payments and payouts through the Paystack test key.
+  paystackMode      PaystackMode @default(LIVE)
   /// Paystack subaccount (ACCT_xxx) that this app's payments settle to.
   subaccountCode    String?
   /// Reference prefixes this app owns (e.g. "DALI-"), used to route events
   /// for payments the app started directly with Paystack.
-  referencePrefixes String[]    @default([])
+  referencePrefixes String[]     @default([])
   /// Origins allowed as checkout callback URLs, e.g. https://grow.alcance.ng
-  callbackOrigins   String[]    @default([])
-  active            Boolean     @default(true)
-  createdAt         DateTime    @default(now())
-  updatedAt         DateTime    @updatedAt
+  callbackOrigins   String[]     @default([])
+  active            Boolean      @default(true)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
 
   payments   Payment[]
   cards      Card[]
@@ -65,6 +75,7 @@ model Payment {
   reference       String        @unique
   kind            PaymentKind
   status          PaymentStatus @default(PENDING)
+  paystackMode    PaystackMode  @default(LIVE)
   email           String
   /// The app's own id for the customer (e.g. a user id), for saved cards.
   customerId      String?
@@ -88,11 +99,12 @@ model Payment {
 
 /// A reusable card authorization, scoped to one app and customer.
 model Card {
-  id                     String   @id @default(uuid()) @db.Uuid
-  app                    App      @relation(fields: [appId], references: [id])
+  id                     String       @id @default(uuid()) @db.Uuid
+  app                    App          @relation(fields: [appId], references: [id])
   appId                  String
   customerId             String
   email                  String
+  paystackMode           PaystackMode @default(LIVE)
   /// Paystack authorization_code, AES-256-GCM encrypted (never returned).
   authorizationEncrypted String
   /// Paystack's card signature: the same card saved twice is one row.
@@ -102,9 +114,9 @@ model Card {
   expMonth               String?
   expYear                String?
   bank                   String?
-  active                 Boolean  @default(true)
-  createdAt              DateTime @default(now())
-  updatedAt              DateTime @updatedAt
+  active                 Boolean      @default(true)
+  createdAt              DateTime     @default(now())
+  updatedAt              DateTime     @updatedAt
 
   @@unique([appId, customerId, signature])
   @@index([appId, customerId])
@@ -112,19 +124,21 @@ model Card {
 
 /// Every Paystack webhook received (deduplicated).
 model WebhookEvent {
-  id         String     @id @default(uuid()) @db.Uuid
+  id           String       @id @default(uuid()) @db.Uuid
   /// event + Paystack data.id (or reference): the same delivery stored once.
-  dedupeKey  String     @unique
-  event      String
-  reference  String?
-  appId      String?
-  payload    Json
+  dedupeKey    String       @unique
+  event        String
+  reference    String?
+  appId        String?
+  /// Which key's signature the event carried.
+  paystackMode PaystackMode @default(LIVE)
+  payload      Json
   /// Exact body and signature as received, for PAYSTACK-mode forwarding.
-  rawBody    String
-  signature  String
-  receivedAt DateTime   @default(now())
-  deliveries Delivery[]
-  transfers  Transfer[]
+  rawBody      String
+  signature    String
+  receivedAt   DateTime     @default(now())
+  deliveries   Delivery[]
+  transfers    Transfer[]
 
   @@index([reference])
 }
@@ -167,6 +181,7 @@ model Transfer {
   transferCode   String?
   /// Paystack transfer status: pending | otp | success | failed | reversed | …
   status         String        @default("pending")
+  paystackMode   PaystackMode  @default(LIVE)
   reason         String?
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
