@@ -170,6 +170,7 @@ See `.env.example`: `DATABASE_URL`, `PAYSTACK_SECRET_KEY`, `CARD_ENCRYPTION_KEY`
 Same flow as the other Alcance apps: `pnpm run deploy` on your machine builds
 and tests locally, pushes `main`, uploads `dist` and `.env`, and the server's
 `deploy.sh` installs and restarts PM2 (`alcance-pay`, port 4500).
+PM2 runs `dist/main.js` directly so a crash triggers a restart. On start-up the app waits up to 5 minutes for the database, which can be slower to come up after a reboot.
 
 First time on the server:
 

@@ -112,7 +112,9 @@ fi
 echo "Restarting $APP_NAME with PM2..."
 "$PM2_BIN" stop "$APP_NAME" || true
 "$PM2_BIN" delete "$APP_NAME" || true
-PORT="$APP_PORT" "$PM2_BIN" start "$PNPM_BIN" --name "$APP_NAME" -- start:prod
+# Run node directly, not through pnpm: if the app crashes, PM2 must see the
+# process exit so it can restart it (a pnpm wrapper can stay "online").
+PORT="$APP_PORT" "$PM2_BIN" start dist/main.js --name "$APP_NAME" --exp-backoff-restart-delay 1000
 "$PM2_BIN" save
 
 echo "Deploy complete."
